@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Heart Guardian - Rhythm Survival</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #0f172a;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            user-select: none;
+        }
+        canvas {
+            display: block;
+        }
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            z-index: 10;
+        }
+        .interactive {
+            pointer-events: auto;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer" class="flex flex-col justify-between p-6">
+        <!-- Header: Score & Health -->
+        <div class="flex justify-between items-start">
+            <div class="bg-black/40 backdrop-blur-md p-4 rounded-xl border border-white/10">
+                <div class="text-gray-400 text-xs uppercase tracking-widest">Score</div>
+                <div id="score-display" class="text-3xl font-bold text-white font-mono">000000</div>
+                <div id="combo-display" class="text-pink-500 font-bold mt-1"></div>
+            </div>
+            
+            <div class="bg-black/40 backdrop-blur-md p-4 rounded-xl border border-white/10 w-64">
+                <div class="flex justify-between mb-1">
+                    <span class="text-gray-400 text-xs uppercase tracking-widest">HP</span>
+                    <span id="hp-text" class="text-white text-xs font-bold">100 / 100</span>
+                </div>
+                <div class="w-full bg-gray-800 h-3 rounded-full overflow-hidden">
+                    <div id="hp-bar" class="bg-gradient-to-r from-pink-500 to-red-500 h-full transition-all duration-300" style="width: 100%"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Start/Game Over Overlay -->
+        <div id="overlay" class="absolute inset-0 flex items-center justify-center bg-black/60 backdrop-blur-sm pointer-events-auto">
+            <div class="text-center p-8 bg-gray-900 border border-pink-500/50 rounded-3xl shadow-2xl max-w-sm w-full">
+                <h1 id="overlay-title" class="text-4xl font-black text-white mb-4 italic tracking-tighter">HEART<br><span class="text-pink-500">GUARDIAN</span></h1>
+                <p id="overlay-desc" class="text-gray-400 mb-8">中央のハートを守れ！<br>迫るノーツをクリックで破壊せよ。</p>
+                <button id="start-btn" class="interactive px-12 py-4 bg-pink-600 hover:bg-pink-500 text-white font-bold rounded-full transition-all transform hover:scale-105 active:scale-95 shadow-lg shadow-pink-500/20">
+                    START GAME
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreDisplay = document.getElementById('score-display');
+        const comboDisplay = document.getElementById('combo-display');
+        const hpBar = document.getElementById('hp-bar');
+        const hpText = document.getElementById('hp-text');
+        const overlay = document.getElementById('overlay');
+        const overlayTitle = document.getElementById('overlay-title');
+        const overlayDesc = document.getElementById('overlay-desc');
+        const startBtn = document.getElementById('start-btn');
+
+        // Game State
+        let gameState = 'START'; // START, PLAYING, GAMEOVER
+        let score = 0;
+        let combo = 0;
+        let hp = 100;
+        const maxHp = 100;
+        let notes = [];
+        let particles = [];
+        let lastTime = 0;
+        let spawnTimer = 0;
+        let spawnRate = 1200; // ms
+        let gameTime = 0;
+
+        // Configuration
+        const playerRadius = 40;
+        const noteRadius = 15;
+        const noteSpeedBase = 2.5;
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+
+        window.addEventListener('resize', resize);
+        resize();
+
+        class Particle {
+            constructor(x, y, color) {
+                this.x = x;
+                this.y = y;
+                this.vx = (Math.random() - 0.5) * 10;
+                this.vy = (Math.random() - 0.5) * 10;
+                this.alpha = 1;
+                this.color = color;
+                this.size = Math.random() * 4 + 2;
+            }
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.alpha -= 0.02;
+            }
+            draw() {
+                ctx.save();
+                ctx.globalAlpha = this.alpha;
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        class Note {
+            constructor() {
+                // Spawn from outside the screen
+                const angle = Math.random() * Math.PI * 2;
+                const distance = Math.max(canvas.width, canvas.height) * 0.7;
+                this.x = canvas.width / 2 + Math.cos(angle) * distance;
+                this.y = canvas.height / 2 + Math.sin(angle) * distance;
+                
+                // Target: Center
+                const targetX = canvas.width / 2;
+                const targetY = canvas.height / 2;
+                const dx = targetX - this.x;
+                const dy = targetY - this.y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                
+                // Increase speed over time
+                const speedMult = 1 + (gameTime / 30000); // 30秒ごとに速度アップ
+                const speed = (noteSpeedBase + Math.random()) * speedMult;
+                
+                this.vx = (dx / dist) * speed;
+                this.vy = (dy / dist) * speed;
+                this.color = `hsl(${Math.random() * 60 + 300}, 80%, 60%)`; // Pinkish/Purple
+                this.dead = false;
+                this.hitPlayer = false;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+
+                // Collision with player
+                const dx = canvas.width / 2 - this.x;
+                const dy = canvas.height / 2 - this.y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+
+                if (dist < playerRadius) {
+                    this.dead = true;
+                    this.hitPlayer = true;
+                }
+            }
+
+            draw() {
+                // Trail
+                ctx.beginPath();
+                ctx.moveTo(this.x, this.y);
+                ctx.lineTo(this.x - this.vx * 4, this.y - this.vy * 4);
+                ctx.strokeStyle = this.color;
+                ctx.lineWidth = 4;
+                ctx.lineCap = 'round';
+                ctx.stroke();
+
+                // Core
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, noteRadius, 0, Math.PI * 2);
+                ctx.fillStyle = 'white';
+                ctx.fill();
+                ctx.strokeStyle = this.color;
+                ctx.lineWidth = 4;
+                ctx.stroke();
+
+                // Glow
+                ctx.shadowBlur = 15;
+                ctx.shadowColor = this.color;
+            }
+        }
+
+        function drawHeart(x, y, size, color) {
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.beginPath();
+            ctx.moveTo(0, size / 4);
+            ctx.bezierCurveTo(0, 0, -size / 2, 0, -size / 2, size / 4);
+            ctx.bezierCurveTo(-size / 2, size / 2, 0, size * 0.75, 0, size);
+            ctx.bezierCurveTo(0, size * 0.75, size / 2, size / 2, size / 2, size / 4);
+            ctx.bezierCurveTo(size / 2, 0, 0, 0, 0, size / 4);
+            ctx.fillStyle = color;
+            ctx.fill();
+            
+            // Inner glow for damage effect
+            if (hp < 30 && Math.floor(Date.now() / 100) % 2 === 0) {
+                ctx.strokeStyle = 'white';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+            }
+            
+            ctx.restore();
+        }
+
+        function createExplosion(x, y, color) {
+            for (let i = 0; i < 12; i++) {
+                particles.push(new Particle(x, y, color));
+            }
+        }
+
+        function update(time) {
+            const deltaTime = time - lastTime;
+            lastTime = time;
+
+            if (gameState === 'PLAYING') {
+                gameTime += deltaTime;
+                spawnTimer += deltaTime;
+
+                // Gradual difficulty increase
+                const currentSpawnRate = Math.max(300, spawnRate - (gameTime / 100));
+
+                if (spawnTimer > currentSpawnRate) {
+                    notes.push(new Note());
+                    spawnTimer = 0;
+                }
+
+                notes.forEach((note, index) => {
+                    note.update();
+                    if (note.hitPlayer) {
+                        hp -= 10;
+                        combo = 0;
+                        createExplosion(note.x, note.y, '#ff0000');
+                        updateUI();
+                        if (hp <= 0) gameOver();
+                    }
+                    if (note.dead) {
+                        notes.splice(index, 1);
+                    }
+                });
+
+                particles.forEach((p, index) => {
+                    p.update();
+                    if (p.alpha <= 0) particles.splice(index, 1);
+                });
+            }
+
+            draw();
+            requestAnimationFrame(update);
+        }
+
+        function draw() {
+            // Background
+            ctx.fillStyle = '#0f172a';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Subtle Background Grid
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)';
+            ctx.lineWidth = 1;
+            const step = 50;
+            for (let x = 0; x < canvas.width; x += step) {
+                ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+            }
+            for (let y = 0; y < canvas.height; y += step) {
+                ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+            }
+
+            // Pulse effect for the heart
+            const pulse = gameState === 'PLAYING' ? Math.sin(Date.now() / 200) * 5 : 0;
+            
+            // Player (Heart)
+            drawHeart(canvas.width / 2, canvas.height / 2 - 25, playerRadius + pulse, '#ec4899');
+
+            // Draw objects
+            notes.forEach(note => note.draw());
+            particles.forEach(p => p.draw());
+
+            // Reset shadow
+            ctx.shadowBlur = 0;
+        }
+
+        function updateUI() {
+            scoreDisplay.innerText = score.toString().padStart(6, '0');
+            hpBar.style.width = `${Math.max(0, hp)}%`;
+            hpText.innerText = `${Math.max(0, hp)} / ${maxHp}`;
+            
+            if (combo > 1) {
+                comboDisplay.innerText = `${combo} COMBO!`;
+            } else {
+                comboDisplay.innerText = '';
+            }
+
+            // HP Color
+            if (hp < 30) {
+                hpBar.className = 'bg-red-600 h-full transition-all duration-300';
+            } else {
+                hpBar.className = 'bg-gradient-to-r from-pink-500 to-red-500 h-full transition-all duration-300';
+            }
+        }
+
+        function handleInput(e) {
+            if (gameState !== 'PLAYING') return;
+
+            const rect = canvas.getBoundingClientRect();
+            const mouseX = (e.clientX || e.touches[0].clientX) - rect.left;
+            const mouseY = (e.clientY || e.touches[0].clientY) - rect.top;
+
+            let hit = false;
+            // Reverse loop to hit the topmost/nearest note
+            for (let i = notes.length - 1; i >= 0; i--) {
+                const note = notes[i];
+                const dx = mouseX - note.x;
+                const dy = mouseY - note.y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+
+                // Forgiving hit radius
+                if (dist < noteRadius * 2.5) {
+                    note.dead = true;
+                    createExplosion(note.x, note.y, note.color);
+                    combo++;
+                    score += 100 + (combo * 10);
+                    hit = true;
+                    updateUI();
+                    break; 
+                }
+            }
+        }
+
+        function startGame() {
+            gameState = 'PLAYING';
+            hp = 100;
+            score = 0;
+            combo = 0;
+            gameTime = 0;
+            notes = [];
+            particles = [];
+            overlay.classList.add('hidden');
+            updateUI();
+        }
+
+        function gameOver() {
+            gameState = 'GAMEOVER';
+            overlay.classList.remove('hidden');
+            overlayTitle.innerHTML = 'GAME <span class="text-red-500">OVER</span>';
+            overlayDesc.innerHTML = `最終スコア: ${score}<br>コンボ: ${combo}`;
+            startBtn.innerText = 'RETRY';
+        }
+
+        canvas.addEventListener('mousedown', handleInput);
+        canvas.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            handleInput(e);
+        }, { passive: false });
+
+        startBtn.addEventListener('click', startGame);
+
+        requestAnimationFrame(update);
+    </script>
+</body>
+</html>
